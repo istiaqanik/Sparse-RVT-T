@@ -127,3 +127,16 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Sparse RVT-T research artifacts
+*.ckpt
+*.pth
+*.pt
+wandb/
+lightning_logs/
+runs/
+outputs/
+checkpoints/
+*.tar
+*.tar.gz
+*.zip
