@@ -5,6 +5,7 @@ defaults:
 
 checkpoint: ???
 use_test_set: False
+seed_everything: 42
 hardware:
   num_workers:
     eval: 4

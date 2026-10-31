@@ -27,6 +27,20 @@ class RNNDetector(BaseDetector):
         ###### Config ######
         in_channels = mdl_config.input_channels
         embed_dim = mdl_config.embed_dim
+
+        # Activity-driven dynamic sparsity configuration.
+        # Disabled by default so the original RVT-T path is preserved.
+        self.activity_sparsity_enable = mdl_config.activity_sparsity.enable
+        self.activity_sparsity_retention = mdl_config.activity_sparsity.retention
+        self.activity_sparsity_selection = str(
+            mdl_config.activity_sparsity.selection
+        )
+        self.activity_sparsity_stages = tuple(
+            int(x) for x in mdl_config.activity_sparsity.get('stages', [1])
+        )
+        assert self.activity_sparsity_selection in ('activity', 'random')
+        assert all(stage in (1, 2, 3, 4)
+                   for stage in self.activity_sparsity_stages)
         dim_multiplier_per_stage = tuple(mdl_config.dim_multiplier)
         num_blocks_per_stage = tuple(mdl_config.num_blocks)
         T_max_chrono_init_per_stage = tuple(mdl_config.T_max_chrono_init)
@@ -58,9 +72,11 @@ class RNNDetector(BaseDetector):
 
         self.stages = nn.ModuleList()
         self.strides = []
+        self.stage_downsample_factors = []
         for stage_idx, (num_blocks, T_max_chrono_init_stage) in \
                 enumerate(zip(num_blocks_per_stage, T_max_chrono_init_per_stage)):
             spatial_downsample_factor = patch_size if stage_idx == 0 else 2
+            self.stage_downsample_factors.append(spatial_downsample_factor)
             stage_dim = self.stage_dims[stage_idx]
             enable_masking_in_stage = enable_masking and stage_idx == 0
             stage = RNNDetectorStage(dim_in=input_dim,
@@ -97,11 +113,67 @@ class RNNDetector(BaseDetector):
         assert len(prev_states) == self.num_stages
         states: LstmStates = list()
         output: Dict[int, FeatureMap] = {}
+
+        # Build an independent activity-driven Top-K mask for each selected
+        # stage from the dense feature map entering that stage. Activity is
+        # aggregated over the same spatial region used by that stage's
+        # downsampling operation, so the mask matches the stage output HxW.
         for stage_idx, stage in enumerate(self.stages):
-            x, state = stage(x, prev_states[stage_idx], token_mask if stage_idx == 0 else None)
-            states.append(state)
             stage_number = stage_idx + 1
+            activity_sparse_mask = None
+
+            if (self.activity_sparsity_enable and
+                    stage_number in self.activity_sparsity_stages):
+                b, c, h, w = x.shape
+                factor = self.stage_downsample_factors[stage_idx]
+                assert h % factor == 0 and w % factor == 0
+
+                activity = x.abs().reshape(
+                    b, c,
+                    h // factor, factor,
+                    w // factor, factor
+                ).sum(dim=(1, 3, 5))
+
+                num_tokens = activity.shape[1] * activity.shape[2]
+                retention = float(self.activity_sparsity_retention)
+                assert 0.0 < retention <= 1.0
+                k = max(
+                    1,
+                    min(num_tokens, round(num_tokens * retention))
+                )
+
+                if self.activity_sparsity_selection == 'activity':
+                    selected_idx = th.topk(
+                        activity.flatten(1), k=k, dim=1
+                    ).indices
+                else:
+                    random_scores = th.rand(
+                        (b, num_tokens),
+                        device=x.device
+                    )
+                    selected_idx = th.topk(
+                        random_scores, k=k, dim=1
+                    ).indices
+
+                activity_sparse_mask = th.zeros(
+                    (b, num_tokens),
+                    dtype=th.bool,
+                    device=x.device
+                )
+                activity_sparse_mask.scatter_(1, selected_idx, True)
+                activity_sparse_mask = activity_sparse_mask.view(
+                    b, activity.shape[1], activity.shape[2]
+                )
+
+            x, state = stage(
+                x,
+                prev_states[stage_idx],
+                token_mask if stage_idx == 0 else None,
+                activity_sparse_mask
+            )
+            states.append(state)
             output[stage_number] = x
+
         return output, states
 
 
@@ -121,9 +193,11 @@ class MaxVitAttentionPairCl(nn.Module):
                                              attention_cfg=attention_cfg,
                                              skip_first_norm=False)
 
-    def forward(self, x):
-        x = self.att_window(x)
-        x = self.att_grid(x)
+    def forward(self, x, activity_sparse_mask=None):
+        # The same global activity mask is rearranged according to the
+        # Window-SA and Grid-SA partition layouts inside each attention layer.
+        x = self.att_window(x, active_mask=activity_sparse_mask)
+        x = self.att_grid(x, active_mask=activity_sparse_mask)
         return x
 
 
@@ -168,14 +242,15 @@ class RNNDetectorStage(nn.Module):
 
     def forward(self, x: th.Tensor,
                 h_and_c_previous: Optional[LstmState] = None,
-                token_mask: Optional[th.Tensor] = None) \
+                token_mask: Optional[th.Tensor] = None,
+                activity_sparse_mask: Optional[th.Tensor] = None) \
             -> Tuple[FeatureMap, LstmState]:
         x = self.downsample_cf2cl(x)  # N C H W -> N H W C
         if token_mask is not None:
             assert self.mask_token is not None, 'No mask token present in this stage'
             x[token_mask] = self.mask_token
         for blk in self.att_blocks:
-            x = blk(x)
+            x = blk(x, activity_sparse_mask=activity_sparse_mask)
         x = nhwC_2_nChw(x)  # N H W C -> N C H W
         h_c_tuple = self.lstm(x, h_and_c_previous)
         x = h_c_tuple[0]

@@ -264,8 +264,48 @@ class PartitionAttentionCl(nn.Module):
             x = grid_reverse(partitioned, self.partition_size, (img_size[0], img_size[1]))
         return x
 
-    def forward(self, x):
-        x = x + self.drop_path1(self.ls1(self._partition_attn(self.norm1(x))))
+    def _partition_attn_sparse(self, x, active_mask):
+        """Partition features and mask identically, apply sparse attention, then reverse."""
+        img_size = x.shape[1:3]
+
+        # Add a channel dimension so the existing partition helpers can
+        # rearrange the mask exactly like the feature tensor.
+        mask = active_mask.unsqueeze(-1)
+
+        if self.partition_window:
+            partitioned = window_partition(x, self.partition_size)
+            partitioned_mask = window_partition(mask, self.partition_size).squeeze(-1)
+        else:
+            partitioned = grid_partition(x, self.partition_size)
+            partitioned_mask = grid_partition(mask, self.partition_size).squeeze(-1)
+
+        partitioned = self.self_attn.forward_sparse(
+            partitioned, partitioned_mask
+        )
+
+        if self.partition_window:
+            x = window_reverse(
+                partitioned, self.partition_size, (img_size[0], img_size[1])
+            )
+        else:
+            x = grid_reverse(
+                partitioned, self.partition_size, (img_size[0], img_size[1])
+            )
+
+        return x
+
+    def forward(self, x, active_mask=None):
+        # Preserve the original dense RVT path when no activity mask is supplied.
+        if active_mask is None:
+            attn_out = self._partition_attn(self.norm1(x))
+        else:
+            # Sparse only the attention operation. Residual connection,
+            # LayerScale, DropPath and MLP remain identical to dense RVT.
+            attn_out = self._partition_attn_sparse(
+                self.norm1(x), active_mask
+            )
+
+        x = x + self.drop_path1(self.ls1(attn_out))
         x = x + self.drop_path2(self.ls2(self.mlp(self.norm2(x))))
         return x
 
@@ -352,6 +392,85 @@ class SelfAttentionCl(nn.Module):
         x = (attn @ v).transpose(1, 2).reshape(restore_shape + (-1,))
         x = self.proj(x)
         return x
+
+
+    def forward_sparse(self, x: torch.Tensor, active_mask: torch.Tensor):
+        """Variable-K sparse attention using one padded batched operation.
+
+        Only active input tokens are gathered before QKV projection.
+        Variable numbers of active tokens are padded to the largest K in
+        the current batch of partitions. Padding is masked during attention
+        and padded query outputs are not scattered back.
+        """
+        B = x.shape[0]
+        shape = x.shape
+        C = x.shape[-1]
+
+        tokens = x.reshape(B, -1, C)
+        mask = active_mask.reshape(B, -1).bool()
+        N = tokens.shape[1]
+
+        # Exact fast path for 100% retention.
+        if bool(mask.all()):
+            return self.forward(x)
+
+        k_per_partition = mask.sum(dim=1)
+        kmax = int(k_per_partition.max().item())
+
+        # No active tokens anywhere.
+        if kmax == 0:
+            return torch.zeros_like(x)
+
+        # Place active-token indices first in every partition.
+        order = torch.argsort(
+            mask.to(torch.int8), dim=1, descending=True
+        )
+        token_idx = order[:, :kmax]
+
+        # Gather only selected token positions before QKV.
+        gather_idx = token_idx.unsqueeze(-1).expand(-1, -1, C)
+        sparse = torch.gather(tokens, 1, gather_idx)
+
+        # Marks real selected tokens versus padding positions.
+        valid = (
+            torch.arange(kmax, device=x.device).unsqueeze(0)
+            < k_per_partition.unsqueeze(1)
+        )
+
+        q, k, v = self.qkv(sparse).view(
+            B, kmax, self.num_heads, self.dim_head * 3
+        ).transpose(1, 2).chunk(3, dim=3)
+
+        # Padded key positions cannot contribute to attention.
+        attn_mask = valid[:, None, None, :]
+
+        sparse = torch.nn.functional.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=0.0,
+            is_causal=False
+        )
+
+        sparse = sparse.transpose(1, 2).reshape(B, kmax, C)
+        sparse = self.proj(sparse)
+
+        # Allocate in the actual computation dtype (important under AMP).
+        dense = torch.zeros(
+            (B, N, C),
+            dtype=sparse.dtype,
+            device=tokens.device
+        )
+
+        # Scatter only real active-token outputs; padding is discarded.
+        rows = torch.arange(
+            B, device=tokens.device
+        ).unsqueeze(1).expand(B, kmax)
+
+        dense[rows[valid], token_idx[valid]] = sparse[valid]
+
+        return dense.reshape(shape)
 
 
 def assert_activation_string(activation_string: Optional[Union[str, Tuple[str, ...], List[str]]]) -> None:

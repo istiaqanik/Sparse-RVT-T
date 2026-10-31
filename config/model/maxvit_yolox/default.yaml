@@ -11,6 +11,11 @@ model:
         mode: reduce-overhead
     input_channels: 20
     enable_masking: False
+    activity_sparsity:
+      enable: False
+      retention: 1.0
+      selection: activity
+      stages: [1]
     partition_split_32: 2
     embed_dim: 64
     dim_multiplier: [1, 2, 4, 8]

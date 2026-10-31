@@ -31,6 +31,9 @@ def main(config: DictConfig):
     # Just to check whether config can be resolved
     OmegaConf.to_container(config, resolve=True, throw_on_missing=True)
 
+    # Reproducible validation, including Random-K sparsity ablations.
+    pl.seed_everything(config.seed_everything, workers=True)
+
     print('------ Configuration ------')
     print(OmegaConf.to_yaml(config))
     print('---------------------------')
