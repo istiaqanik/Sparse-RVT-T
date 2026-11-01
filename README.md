@@ -184,22 +184,13 @@ stages: [1, 2, 3, 4]
 
 ## Sparsity Convention
 
-Experimental results are reported using **Sparsity (%)**.
+Experimental results are reported using **Sparsity (%)** only.
 
-| Sparsity | Token Retention |
-|---:|---:|
-| 0% | 100% |
-| 25% | 75% |
-| 50% | 50% |
-| 75% | 25% |
+- **0% sparsity** represents dense RVT-T.
+- **25%, 50%, and 75% sparsity** are the evaluated sparse operating points.
+- Higher sparsity means a larger fraction of attention tokens is skipped.
 
-Therefore:
-
-```text
-0% sparsity = dense RVT-T
-```
-
-Internal configuration uses the `retention` parameter, while experimental tables and discussion use **Sparsity (%)**.
+The implementation internally uses the `retention` configuration parameter, but all experimental tables, figures, and discussion report **Sparsity (%)**.
 
 ---
 
@@ -261,7 +252,7 @@ The final edge-device experiments progressively enabled 50% sparsity across RVT-
 | Dense | 719.885 | 1.000× | 45.755 | — |
 | S1 | 682.472 | 1.055× | 45.623 | -0.132 |
 | S1 + S2 | 655.280 | 1.099× | 45.498 | -0.258 |
-| S1 + S2 + S3 | 634.545 | 1.134× | 45.086 | -0.669 |
+| S1 + S2 + S3 | 634.545 | 1.135× | 45.086 | -0.669 |
 | S1 + S2 + S3 + S4 | 611.283 | **1.178×** | 44.709 | -1.047 |
 
 Enabling 50% sparsity across all four stages reduced measured end-to-end latency from:
