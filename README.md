@@ -528,11 +528,12 @@ See `LICENSE` for details.
 
 ---
 
-## Author
+## Author and Supervision
 
-**Istiaq Ahmed Anik**
+**Istiaq Ahmed Anik** — Researcher / Master's Research Intern
 
-Research internship:
+**Dr. Amir Yousefzadeh** — Research Supervisor
+
 Computer Architecture for Embedded Systems (CAES)
 University of Twente, The Netherlands
 
