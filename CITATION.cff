@@ -1,0 +1,8 @@
+﻿cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: "Sparse RVT-T"
+authors:
+  - family-names: "Anik"
+    given-names: "Istiaq Ahmed"
+repository-code: "https://github.com/istiaqanik/Sparse-RVT-T"
