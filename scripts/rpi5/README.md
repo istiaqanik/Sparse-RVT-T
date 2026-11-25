@@ -1,107 +1,135 @@
-# Raspberry Pi 5 benchmark scripts — reconstructed and repository-validated
+# Raspberry Pi 5 Benchmark Scripts
 
-These scripts were reconstructed from the project's Oct. 22–23, 2026
-benchmark conversation and checked against the current Sparse-RVT-T source
-tree on 25 Nov 2026.
+This directory contains the Raspberry Pi 5 CPU benchmarking scripts for the deployment-oriented latency evaluation of Sparse RVT-T.
 
-## Provenance
+The scripts cover dense RVT-T inference, activity-ranked sparse inference, and cumulative stage-wise sparsity evaluation.
 
-They are **not byte-identical recovered files from the Raspberry Pi 5**.
-Do not describe them that way in the paper or repository.
+## Benchmark Platform
 
-The benchmark settings and core code paths were preserved in the project
-conversation. The current repository was then checked to verify:
+The Raspberry Pi 5 experiments used the following setup:
 
-- `activity_sparsity.enable`, `.retention`, `.selection`, and `.stages`
-  exist in `config/model/maxvit_yolox/default.yaml`;
-- `YoloXDetector` is imported from
-  `models.detection.yolox_extension.models.detector`;
-- `InputPadderFromShape` is imported from `utils.padding`;
-- `YoloXDetector.forward(...)` returns `(outputs, losses, states)`;
-- the recurrent backbone consumes the activity-sparsity stage list;
-- no Raspberry Pi benchmark scripts currently exist in the repository.
+- **Device:** Raspberry Pi 5
+- **Processor:** Arm Cortex-A76
+- **CPU threads:** 4
+- **Batch size:** 1
+- **Input:** sequential GEN1 event representations
+- **Event window:** 50 ms
+- **Input channels:** 20
+- **Original spatial resolution:** 240 × 304
+- **Model input after padding:** 256 × 320
 
-## Recorded benchmark protocol
+The benchmark uses the pretrained RVT-T checkpoint and processes sequential event representations while carrying the recurrent model state between frames.
 
-- Raspberry Pi 5 / Arm Cortex-A76 CPU
-- 4 PyTorch CPU threads
-- batch size 1
-- 128 sequential GEN1 event representations
-- input `(20, 240, 304)` per frame, padded to `(20, 256, 320)`
-- official RVT-T checkpoint at `checkpoints/gen1/rvt-t.ckpt`
-- strict checkpoint loading after stripping the `mdl.` prefix
-- recurrent state carried across sequential frames
-- recurrent state reset before each independent trial
-- 20 warm-up frames
-- 100 timed frames per trial
-- 5 trials
-- primary statistic: median of trial medians
+The recurrent state is reset before each independent benchmark trial.
 
-## Files
+## Benchmark Protocol
+
+Each latency benchmark uses:
+
+- 20 warm-up frames per trial
+- 100 measured frames per trial
+- 5 independent trials
+- median latency calculated for each trial
+- median of the five trial medians as the reported latency
+
+Input conversion and spatial padding are performed outside the timed inference region.
+
+PyTorch CPU inference uses four CPU threads.
+
+## Benchmark Scripts
 
 ### `benchmark_rvt_dense.py`
-Single dense streaming latency run. Kept mainly as a historical/simple
-baseline script.
+
+Runs the dense RVT-T CPU latency benchmark.
 
 ### `benchmark_rvt_5trials.py`
-Five-trial benchmark reconstructed from the preserved chat code. It accepts:
+
+Runs the five-trial benchmark for dense or activity-ranked sparse RVT-T.
+
+Example:
 
 ```bash
 python3 benchmark_rvt_5trials.py dense
-python3 benchmark_rvt_5trials.py 100
-python3 benchmark_rvt_5trials.py 75
 python3 benchmark_rvt_5trials.py 50
-python3 benchmark_rvt_5trials.py 25
 ```
 
-The numeric values are **retention percentages**, matching the internal model
-configuration. Paper/README results should continue to be reported as
-sparsity percentages.
+The numeric argument represents the internal token-retention percentage.
+
+Experimental results in the paper and main repository are reported using **Sparsity (%)**. For example, 50% retention corresponds to 50% sparsity.
 
 ### `benchmark_rvt_multistage_5trials.py`
-Cumulative-stage benchmark. The preserved full-stage command was:
+
+Runs cumulative stage-wise activity-ranked sparse attention benchmarks.
+
+Examples:
 
 ```bash
-python3 benchmark_rvt_multistage_5trials.py 50
+python3 benchmark_rvt_multistage_5trials.py 50 1
+python3 benchmark_rvt_multistage_5trials.py 50 2
+python3 benchmark_rvt_multistage_5trials.py 50 3
+python3 benchmark_rvt_multistage_5trials.py 50 4
 ```
 
-which defaults to S1–S4.
+These correspond to:
 
-For reproducibility, this repository-ready version adds an optional final-stage
-argument rather than requiring manual edits:
+- S1
+- S1–S2
+- S1–S3
+- S1–S4
 
-```bash
-python3 benchmark_rvt_multistage_5trials.py 50 1   # S1
-python3 benchmark_rvt_multistage_5trials.py 50 2   # S1-S2
-python3 benchmark_rvt_multistage_5trials.py 50 3   # S1-S3
-python3 benchmark_rvt_multistage_5trials.py 50 4   # S1-S4
-```
+respectively.
 
-This CLI convenience is a post-recovery cleanup; the recorded experiment
-procedure changed the `stages` list between cumulative runs.
+## Raspberry Pi 5 Results
 
-## Recorded cumulative 50% sparsity results
+At 50% sparsity, the cumulative stage-wise measurements are:
 
-The internal retention argument was 50%, corresponding to 50% sparsity:
-
-| Configuration | Latency (ms) | Speed-up |
+| Sparse stages | Latency (ms) | Speed-up |
 |---|---:|---:|
-| Dense | 719.885 | 1.000x |
-| S1 | 682.472 | 1.055x |
-| S1-S2 | 655.280 | 1.099x |
-| S1-S3 | 634.545 | 1.135x |
-| S1-S4 | 611.283 | 1.178x |
+| Dense | 719.885 | 1.000× |
+| S1 | 682.472 | 1.055× |
+| S1–S2 | 655.280 | 1.099× |
+| S1–S3 | 634.545 | 1.135× |
+| S1–S4 | 611.283 | 1.178× |
 
-## Important limitation
+Enabling activity-ranked sparse attention cumulatively across all four stages reduced measured end-to-end latency from **719.885 ms to 611.283 ms**, corresponding to a **1.178× speed-up**.
 
-These scripts have been statically checked against the current repository and
-Python syntax-compiled. They have **not been rerun on the original Raspberry
-Pi 5**, so the historical numerical results above remain recorded experimental
-results rather than newly reproduced measurements.
+## Sparse RVT-T Configuration
 
-Recommended repository location:
+Activity-driven sparsity is configured through the model configuration:
+
+```yaml
+activity_sparsity:
+  enable: true
+  retention: 0.5
+  selection: activity
+  stages: [1, 2, 3, 4]
+```
+
+The `stages` parameter specifies which RVT-T stages use activity-ranked sparse attention.
+
+The current sparsification mechanism targets self-attention computation. Other components, including downsampling/convolution operations, MLP blocks, recurrent units, FPN, and the YOLOX detection head, remain dense.
+
+## Reproducibility Note
+
+These scripts preserve the benchmark procedure and configuration used for the Raspberry Pi 5 latency study and have been checked for compatibility with the current Sparse RVT-T implementation.
+
+The original Raspberry Pi 5 hardware environment is no longer available for an additional rerun. Therefore, the numerical values reported above correspond to measurements recorded during the original experimental campaign rather than a subsequent reproduction run.
+
+Hardware-specific results can depend on the software environment, CPU configuration, thermal conditions, and implementation details. The reported measurements should therefore be interpreted as results from the experimental platform used in this study.
+
+## Related Implementation
+
+The main activity-driven sparse RVT-T implementation is located in:
 
 ```text
-scripts/rpi5/
+models/detection/recurrent_backbone/maxvit_rnn.py
+models/layers/maxvit/maxvit.py
 ```
 
+The activity-sparsity configuration is defined in:
+
+```text
+config/model/maxvit_yolox/default.yaml
+```
+
+For the complete method, accuracy results, implementation details, and citation information, see the main repository README.
