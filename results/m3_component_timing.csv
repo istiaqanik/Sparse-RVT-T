@@ -1,0 +1,9 @@
+stage,partition,prep_mean_ms,compute_mean_ms,writeback_mean_ms,total_mean_ms
+S1,window,0.414,22.386,0.648,23.448
+S1,grid,0.382,11.516,0.658,12.556
+S2,window,0.288,15.429,0.381,16.098
+S2,grid,0.295,13.115,0.383,13.793
+S3,window,0.253,13.033,0.258,13.545
+S3,grid,0.234,11.542,0.264,12.041
+S4,window,0.182,9.116,0.216,9.514
+S4,grid,0.175,9.068,0.211,9.454

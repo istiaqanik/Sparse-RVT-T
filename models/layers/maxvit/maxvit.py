@@ -12,6 +12,7 @@ that is:
 from enum import Enum, auto
 from functools import partial
 from typing import Optional, Union, Tuple, List, Type
+import time
 
 import math
 import torch
@@ -249,6 +250,10 @@ class PartitionAttentionCl(nn.Module):
         self.ls2 = LayerScale(dim=dim, init_values=ls_init_value) if ls_init_value > 0 else nn.Identity()
         self.drop_path2 = DropPath(drop_prob=drop_path) if drop_path > 0 else nn.Identity()
 
+        # M4 diagnostic: optionally execute the MLP only on active tokens.
+        # Disabled by default so all previous benchmark behaviour is preserved.
+        self.sparse_mlp = False
+
     def _partition_attn(self, x):
         img_size = x.shape[1:3]
         if self.partition_window:
@@ -306,7 +311,24 @@ class PartitionAttentionCl(nn.Module):
             )
 
         x = x + self.drop_path1(self.ls1(attn_out))
-        x = x + self.drop_path2(self.ls2(self.mlp(self.norm2(x))))
+
+        if active_mask is not None and self.sparse_mlp:
+            # M4: token-wise MLP needs no attention-style partition padding.
+            # Gather exactly the active spatial tokens, apply the unchanged
+            # pretrained MLP, then scatter its output back to dense HxW form.
+            x_norm = self.norm2(x)
+            active_mask_bool = active_mask.bool()
+
+            active_tokens = x_norm[active_mask_bool]
+            active_mlp = self.mlp(active_tokens)
+
+            mlp_out = torch.zeros_like(x)
+            mlp_out[active_mask_bool] = active_mlp
+
+            x = x + self.drop_path2(self.ls2(mlp_out))
+        else:
+            x = x + self.drop_path2(self.ls2(self.mlp(self.norm2(x))))
+
         return x
 
 
@@ -379,6 +401,10 @@ class SelfAttentionCl(nn.Module):
 
         self.qkv = nn.Linear(dim, dim * 3, bias=bias)
         self.proj = nn.Linear(dim, dim, bias=bias)
+        # M3 diagnostic counters (disabled by default)
+        self.m3_profile = False
+        self.m3_records = []
+        self.m3_timing_records = []
 
     def forward(self, x: torch.Tensor):
         B = x.shape[0]
@@ -410,18 +436,19 @@ class SelfAttentionCl(nn.Module):
         mask = active_mask.reshape(B, -1).bool()
         N = tokens.shape[1]
 
-        # Exact fast path for 100% retention.
-        if bool(mask.all()):
-            return self.forward(x)
 
         k_per_partition = mask.sum(dim=1)
         kmax = int(k_per_partition.max().item())
+        if self.m3_profile:
+            self.m3_records.append((B, N, float(k_per_partition.float().mean().item()), kmax, int(k_per_partition.min().item())))
 
         # No active tokens anywhere.
         if kmax == 0:
             return torch.zeros_like(x)
 
         # Place active-token indices first in every partition.
+        if self.m3_profile:
+            _m3_t0 = time.perf_counter()
         order = torch.argsort(
             mask.to(torch.int8), dim=1, descending=True
         )
@@ -436,6 +463,9 @@ class SelfAttentionCl(nn.Module):
             torch.arange(kmax, device=x.device).unsqueeze(0)
             < k_per_partition.unsqueeze(1)
         )
+
+        if self.m3_profile:
+            _m3_t1 = time.perf_counter()
 
         q, k, v = self.qkv(sparse).view(
             B, kmax, self.num_heads, self.dim_head * 3
@@ -456,6 +486,9 @@ class SelfAttentionCl(nn.Module):
         sparse = sparse.transpose(1, 2).reshape(B, kmax, C)
         sparse = self.proj(sparse)
 
+        if self.m3_profile:
+            _m3_t2 = time.perf_counter()
+
         # Allocate in the actual computation dtype (important under AMP).
         dense = torch.zeros(
             (B, N, C),
@@ -469,6 +502,14 @@ class SelfAttentionCl(nn.Module):
         ).unsqueeze(1).expand(B, kmax)
 
         dense[rows[valid], token_idx[valid]] = sparse[valid]
+
+        if self.m3_profile:
+            _m3_t3 = time.perf_counter()
+            self.m3_timing_records.append((
+                (_m3_t1 - _m3_t0) * 1000.0,
+                (_m3_t2 - _m3_t1) * 1000.0,
+                (_m3_t3 - _m3_t2) * 1000.0,
+            ))
 
         return dense.reshape(shape)
 

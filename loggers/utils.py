@@ -23,7 +23,7 @@ def get_wandb_logger(full_config: DictConfig) -> WandbLogger:
         project=wandb_config.project_name,
         group=wandb_config.group_name,
         wandb_id=wandb_id,
-        log_model=True,
+        log_model=False,
         save_last_only_final=False,
         save_code=True,
         config_args=full_config_dict,
@@ -40,7 +40,9 @@ def get_ckpt_path(logger: WandbLogger, wandb_config: DictConfig) -> Union[Path, 
     artifact_local_file = cfg.artifact_local_file
     if artifact_local_file is not None:
         artifact_local_file = Path(artifact_local_file)
-    if isinstance(logger, WandbLogger):
+    if artifact_local_file is not None:
+        resume_path = artifact_local_file
+    elif isinstance(logger, WandbLogger):
         resume_path = logger.get_checkpoint(
             artifact_name=artifact_name,
             artifact_filepath=artifact_local_file)

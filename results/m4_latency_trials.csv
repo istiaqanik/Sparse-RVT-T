@@ -1,0 +1,6 @@
+configuration,retention,stages,sparse_attention,sparse_mlp,trial,median_ms,mean_ms,sd_ms,p95_ms,fps
+sparse_attention_plus_sparse_mlp,0.50,S1-S4,true,true,1,482.339,484.455,8.735,512.086,2.073
+sparse_attention_plus_sparse_mlp,0.50,S1-S4,true,true,2,481.529,481.794,2.001,485.006,2.077
+sparse_attention_plus_sparse_mlp,0.50,S1-S4,true,true,3,481.522,481.644,2.110,484.970,2.077
+sparse_attention_plus_sparse_mlp,0.50,S1-S4,true,true,4,482.147,482.085,1.724,484.856,2.074
+sparse_attention_plus_sparse_mlp,0.50,S1-S4,true,true,5,481.778,481.879,2.030,485.373,2.076
