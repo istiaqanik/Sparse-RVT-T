@@ -1,0 +1,9 @@
+stage,partition,frames,B,N,retention,global_kmin_mean,global_kmean_mean,global_kmax_mean,global_padding_util_percent,global_quad_eff_percent,global_padded_vs_dense_percent,partition_k,partition_padding_util_percent,partition_quad_eff_percent,partition_padded_vs_dense_percent,global_compute_median_ms,partition_compute_median_ms,pair_reduction_percent,compute_reduction_percent
+S1,window,100,64,80,0.5,0.1,40.0,80.0,50.0,45.38,100.0,40,100.0,100.0,25.0,24.12,9.708,75.0,59.7512
+S1,grid,100,64,80,0.5,31.84,40.0,45.95,87.11,76.61,33.02,40,100.0,100.0,25.0,12.509,9.738,24.2883,22.1521
+S2,window,100,16,80,0.5,13.45,40.0,66.21,60.81,41.62,68.94,40,100.0,100.0,25.0,17.093,8.877,63.7366,48.0665
+S2,grid,100,16,80,0.5,24.55,40.0,57.21,70.15,52.22,51.3,40,100.0,100.0,25.0,14.197,8.876,51.2671,37.4797
+S3,window,100,4,80,0.5,27.04,40.0,57.23,69.99,53.01,51.25,40,100.0,100.0,25.0,13.732,8.973,51.2195,34.6563
+S3,grid,100,4,80,0.5,27.91,40.0,51.02,78.48,64.41,40.71,40,100.0,100.0,25.0,12.271,8.955,38.59,27.0231
+S4,window,100,1,80,0.5,40.0,40.0,40.0,100.0,100.0,25.0,40,100.0,100.0,25.0,9.162,9.032,0.0,1.4189
+S4,grid,100,1,80,0.5,40.0,40.0,40.0,100.0,100.0,25.0,40,100.0,100.0,25.0,9.1,9.001,0.0,1.0879

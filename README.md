@@ -148,6 +148,52 @@ bash experiments/run_validation_matrix_cognimachina.sh "$GEN1" "$CKPT" all 0
 
 The third argument may also be a single variant from the tables. The fourth selects the GPU index. Check the resolved configuration, precision and batch count in the logs. The launcher can skip runs with a completion marker. Preserve previous logs separately before changing inputs or switching from a limited run to full validation.
 
+## Reproducing the manuscript figures and tables
+
+The numerical results and plotting scripts are provided so that
+the manuscript figures can be regenerated without running model
+inference or downloading the Gen1 dataset.
+
+### Experimental results
+
+| File | Description | Manuscript |
+|---|---|---|
+| `results/partition_statistics.csv` | Partition occupancy, quadratic utilization and attention timing | Table I, Figure 2(a) |
+| `results/latency_interleaved.csv` | All 30 interleaved trial medians and hardware readings | Table II |
+| `results/gen1_validation.csv` | Full Gen1 GPU validation for six configurations | Table III |
+| `results/component_profile.csv` | Mean inference latency by computational component | Figure 2(b) |
+
+Partition statistics were transcribed from the 100-frame profiling
+outputs at their reported precision. The other three files were
+obtained from the original experiment logs or validation CSV.
+
+### Plotting dependencies
+
+The figures were reproduced using R 4.2.2 and ggplot2 3.4.3.
+The grid package is included with R.
+
+Install ggplot2 if required:
+
+```r
+install.packages("ggplot2")
+```
+
+### Generate the figures
+
+Run from the repository root:
+
+```bash
+Rscript scripts/quadratic_work.R
+Rscript scripts/component_breakdown.R
+```
+
+The scripts read the corresponding CSV files and export vector
+PDF and high-resolution PNG figures into `figures/`.
+
+Figure 2(b) reports instrumented mean component times. Table II
+reports the median of five uninstrumented trial medians.
+These measurements use different aggregation protocols.
+
 ## Repository structure
 
 | Location | Purpose |
