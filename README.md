@@ -70,6 +70,87 @@ Mean milliseconds per frame from a separate instrumented pass over 100 measured 
 
 Attention includes partitioning and reconstruction. MLP core excludes normalization, gathering and scattering. Other is the remaining forward-pass time. Totals use unrounded values.
 
+## Energy and power profiling
+
+Energy measurements were performed on the Raspberry Pi 5 using
+the onboard PMIC telemetry exposed by `vcgencmd pmic_read_adc`.
+
+### Measurement protocol
+
+- Six configurations, five randomized interleaved rounds.
+- Four CPU threads, FP32 inference and batch size 1.
+- 20 warm-up frames and 100 measured frames per trial.
+- 3,000 measured inference frames across 30 trials.
+- PMIC sampling at a nominal frequency of 5 Hz.
+- 60-second idle measurements before and after the benchmark.
+- Trapezoidal integration over the measured inference interval.
+- Performance governor and 2.4 GHz CPU frequency at trial boundaries.
+- No firmware throttling flags were reported.
+
+Power is calculated by summing voltage-current products for
+the monitored PMIC rails. The average idle baseline was 1.948 W.
+
+A separate monitoring pilot measured approximately 0.19%
+latency overhead for the full-token control.
+
+### Energy results
+
+Values are means across five trials. Energy uncertainties
+are sample standard deviations across trials.
+
+| Variant | Power (W) | Energy (J/frame) | Above-idle energy (J/frame) | Energy (µJ/token) | Energy reduction vs global100 |
+|---|---:|---:|---:|---:|---:|
+| dense | 3.811 | 2.756 ± 0.099 | 1.347 | 202.65 | -3.61% |
+| global100 | 3.996 | 2.660 ± 0.070 | 1.363 | 195.59 | Reference |
+| global50 | 3.982 | 2.448 ± 0.054 | 1.251 | 360.05 | 7.96% |
+| per_partition50 | 4.005 | 2.339 ± 0.044 | 1.201 | 344.01 | 12.06% |
+| global50_mlp | 4.213 | 2.020 ± 0.048 | 1.086 | 297.12 | 24.05% |
+| per_partition50_mlp | 4.135 | 1.835 ± 0.035 | 0.970 | 269.78 | 31.03% |
+
+### Key findings
+
+- Global Top-K at 50% retention reduces energy per frame by
+  only 7.96% relative to the matched full-token control.
+- Partition-aware selection reduces energy per frame by
+  4.45% relative to global selection at the same retention.
+- With sparse MLP enabled, partition-aware selection reduces
+  energy per frame by 9.20% relative to global selection.
+- Combining partition-aware attention and sparse MLP reduces
+  energy per frame by 31.03% and above-idle energy by 28.82%
+  relative to the matched full-token control.
+- The partition-aware variants consume less energy per frame
+  than their corresponding global-selection variants in all
+  five interleaved rounds.
+
+These results demonstrate that logical token sparsity does not
+translate proportionally into runtime or energy savings.
+Average power alone is also insufficient to characterize
+inference energy efficiency.
+
+### Energy normalization and measurement limitations
+
+Energy per token is calculated by dividing monitored-rail
+inference energy by the number of logically retained
+attention-token instances across all four stages, counting
+window and grid attention separately.
+
+The denominator is 13,600 token instances per frame for
+full-token configurations and 6,800 for half-retention
+configurations.
+
+This metric includes the energy of the entire detector
+forward pass, including dense operations. It is not an
+isolated measurement of attention-token processing energy
+and does not count physically padded token slots.
+
+The reported energy covers monitored PMIC rail outputs,
+not total board input energy. Conversion losses and
+unmonitored loads may not be captured. Above-idle energy
+is estimated by subtracting the measured idle baseline.
+
+Accuracy was evaluated separately on GPU. Energy and latency
+were measured on the Raspberry Pi CPU.
+
 ## Accuracy validation
 
 Full Prophesee Gen1 validation on an NVIDIA RTX 4060 Ti, FP32 with TF32 disabled. Each configuration processed 429 sequences in 2,349 batches using eight streams and 21-frame chunks. Confidence threshold was 0.1 and NMS threshold was 0.45. AP is reported in points over IoU thresholds 0.50 to 0.95 in increments of 0.05.
@@ -148,6 +229,39 @@ bash experiments/run_validation_matrix_cognimachina.sh "$GEN1" "$CKPT" all 0
 
 The third argument may also be a single variant from the tables. The fourth selects the GPU index. Check the resolved configuration, precision and batch count in the logs. The launcher can skip runs with a completion marker. Preserve previous logs separately before changing inputs or switching from a limited run to full validation.
 
+### 6. Measure inference energy on Raspberry Pi 5
+
+The energy scripts reuse the initialization in `pi_checks.py`
+and currently use its default relative paths:
+
+- Checkpoint: `../VT/checkpoints/gen1/rvt-t.ckpt`
+- Benchmark data: `../gen1_sample/gen1_pi_benchmark_128.npy`
+
+Arrange the files accordingly before running the scripts.
+The energy scripts do not currently expose independent
+checkpoint or benchmark-data command-line arguments.
+
+Run the monitoring-overhead pilot:
+
+~~bash
+PYTHONPATH=. python -u pi_energy_pilot.py
+~~
+
+Run the complete interleaved energy benchmark:
+
+~~bash
+PYTHONPATH=. python -u pi_energy_interleaved.py
+~~
+
+The scripts require Raspberry Pi firmware support for
+`vcgencmd pmic_read_adc`.
+
+The full benchmark writes timestamped results under
+`experiments/logs/energy_<timestamp>/`.
+
+The archived measurements are available in
+[`results/energy_20261223/`](results/energy_20261223/).
+
 ## Reproducing the manuscript figures and tables
 
 The numerical results and plotting scripts are provided so that
@@ -162,6 +276,9 @@ inference or downloading the Gen1 dataset.
 | `results/latency_interleaved.csv` | All 30 interleaved trial medians and hardware readings | Table II |
 | `results/gen1_validation.csv` | Full Gen1 GPU validation for six configurations | Table III |
 | `results/component_profile.csv` | Mean inference latency by computational component | Figure 2(b) |
+| `results/energy_20261223/energy_summary.csv` | Aggregated energy, power and latency statistics | Energy analysis |
+| `results/energy_20261223/energy_interleaved.csv` | All 30 interleaved energy trials | Energy analysis |
+| `results/energy_20261223/` | Raw power samples, frame latencies, idle baselines and metadata | Reproducibility |
 
 Partition statistics were transcribed from the 100-frame profiling
 outputs at their reported precision. The other three files were
@@ -199,6 +316,9 @@ These measurements use different aggregation protocols.
 | Location | Purpose |
 |---|---|
 | pi_checks.py | Masked-reference checks, interleaved timings and component profiling |
+| pi_energy_pilot.py | PMIC power sampler and monitoring-overhead pilot |
+| pi_energy_interleaved.py | Interleaved energy benchmark across all six variants |
+| results/energy_20261223/ | Archived energy benchmark measurements |
 | experiments/ | Validation launchers, occupancy analysis and individual benchmarks |
 | models/ | Recurrent backbone, partitioned attention and sparse MLP |
 | config/ | Model, experiment and dataset settings |
