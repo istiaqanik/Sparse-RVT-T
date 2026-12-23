@@ -1,0 +1,31 @@
+{
+  "run_id": "20261223_124906",
+  "pytorch": "2.6.0+debian",
+  "threads": 4,
+  "sampling_hz": 5,
+  "warmup_frames": 20,
+  "measured_frames": 100,
+  "trials_per_variant": 5,
+  "random_seed": 42,
+  "idle_before_W": {
+    "total_W": 1.9098912235557444,
+    "VDD_CORE": 0.6372126846458008
+  },
+  "idle_after_W": {
+    "total_W": 1.9860528062248677,
+    "VDD_CORE": 0.7031800099014069
+  },
+  "idle_used_W": {
+    "total_W": 1.947972014890306,
+    "VDD_CORE": 0.6701963472736039
+  },
+  "attention_tokens_per_frame": {
+    "dense": 13600,
+    "global100": 13600,
+    "global50": 6800,
+    "per_partition50": 6800,
+    "global50_mlp": 6800,
+    "per_partition50_mlp": 6800
+  },
+  "final_throttling": "throttled=0x0"
+}
