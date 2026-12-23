@@ -1,335 +1,163 @@
 # Sparse-RVT-T
 
-**Activity-Guided Sparse Recurrent Vision Transformer for Efficient Event-Based Object Detection**
+**When Token Sparsity Meets Partition Padding: Partition-Aware Top-K for Sparse RVT-T Event-Based Object Detection on an Edge CPU**
 
-Sparse-RVT-T is a research extension of the Recurrent Vision Transformer (RVT) for event-based object detection. The project investigates how logical token sparsity translates into practical latency reduction on resource-constrained edge hardware.
+Istiaq Ahmed Anik and Amirreza Yousefzadeh · University of Twente
 
-This repository contains the implementation and experimental code used for the Sparse-RVT-T study targeting **IEEE MCSoC 2027**.
-
----
+Research code for a manuscript targeting MCSoC 2027. We use a pretrained RVT-T detector on Prophesee Gen1 without fine-tuning.
 
 ## Overview
 
-Event cameras generate sparse, asynchronous visual information. However, neural networks processing event representations can still perform substantial dense computation.
+Keeping half the tokens can still require a full-size attention matrix. In first-stage window attention, global selection retained 40 of 80 tokens per window on average, yet at least one window retained all 80 in every profiled frame. The batched implementation padded every window to that width.
 
-Sparse-RVT-T introduces activity-guided token selection into RVT-T and studies the resulting accuracy-efficiency trade-off on an embedded CPU.
-
-The study focuses on three questions:
-
-1. How much latency reduction can activity-guided token sparsity provide on an embedded CPU?
-2. Why does logical token sparsity not translate directly into proportional physical speedup?
-3. Can sparsity be extended beyond attention to the token-wise MLP blocks to remove additional computational bottlenecks?
-
-The central observation is that **logical token sparsity alone does not determine end-to-end speedup**. Kernel implementation, partition imbalance, padding, sparse bookkeeping, and remaining dense computation all affect realized latency.
-
----
+Selecting 40 tokens independently in each partition reduced first-stage window attention compute time by **59.8%**. Across the whole detector this saved **30.2 ms** per frame on the Raspberry Pi 5. On the full Gen1 validation split, GPU AP decreased by **0.33 points** relative to global selection. Applying the same masks to the MLP saved another **139.5 ms** and cost **4.44 AP points**.
 
 ## Method
 
-### Activity-guided sparse attention
+### Activity-guided selection
 
-Tokens are ranked according to event activity. A configurable fraction of active tokens is retained for attention.
+At each stage S1–S4, the score for an output location is the sum of absolute input feature values over channels and the corresponding downsampling region. The input is a 20-channel event representation padded to 256 × 320. Each window or grid partition contains 8 × 10 tokens.
 
-Sparse attention is applied across RVT stages S1-S4 using partition-level masks.
-
-The sparse execution path performs:
-
-```text
-activity selection
-      ↓
-token gather
-      ↓
-QKV projection
-      ↓
-scaled dot-product attention (SDPA)
-      ↓
-output projection
-      ↓
-scatter to original token positions
-```
-
----
+- **Global Top-K** selects the highest scoring positions across each stage. Window and grid attention rearrange the same spatial mask.
+- **Per-partition Top-K** partitions the scores first. Window and grid attention independently select 40 of 80 tokens per partition at 50% retention. This can change which positions receive updates.
+- **Sparse MLP** applies dense LayerNorm, gathers positions selected by the current attention block, evaluates the pretrained MLP, and scatters its outputs back. Inactive positions receive no MLP residual update. Recurrent operations remain dense.
 
 ### Matched full-token control
 
-A controlled latency comparison is required because the original RVT-T dense attention implementation and the sparse implementation use different attention execution paths.
-
-For the matched experiment, activity sparsity remains enabled at:
-
-```text
-retention = 1.0
-```
-
-All tokens are therefore retained while execution still follows the same sparse SDPA path used by lower-retention configurations.
-
-The primary controlled comparison is therefore:
-
-```text
-100% retention
-same gather/QKV/SDPA/projection/scatter path
-                ↓
-             versus
-                ↓
-50% activity-guided retention
-same gather/QKV/SDPA/projection/scatter path
-```
-
-This control is used to separate token-sparsity effects from changes in the attention kernel or execution path.
-
----
+The original dense detector uses its original attention implementation. The full-token control runs all tokens through gather, QKV projection, scaled dot-product attention (SDPA), output projection and scatter. We compare sparse configurations against this control to separate the effect of token selection from the change in execution path.
 
 ### Partition-level sparsity analysis
 
-Sparse attention operates on partitioned tokens.
+For a batch of B partitions with N tokens each, let Kp be the active count in partition p and Kmax the largest count. Packed attention masks padded keys before softmax and discards padded query outputs.
 
-For a nominal 50% retention ratio, the mean number of selected tokens can satisfy:
+| Quantity | Expression |
+|---|---|
+| Token-slot utilization | Kmean / Kmax |
+| Quadratic utilization | sum(Kp²) / (B × Kmax²) |
+| Padded pair count relative to dense | (Kmax / N)² |
 
-```text
-Kmean = 0.5 × N
-```
+We compute ratios per frame before averaging. These quantities describe tensor shapes. Hardware FLOPs, energy and latency require separate measurements.
 
-However, packed computation is affected by the maximum active-token count among partitions:
+In S1 window attention, global selection used 50% of packed token slots. Selected pairs accounted for 45.4% of dense pairs and padding brought the packed count to 100%. Per-partition selection used all packed slots and reduced the pair count to 25% of dense. Both reduced padding and changed token allocation contribute to the difference.
 
-```text
-Kmax
-```
+## Embedded benchmark platform and latency
 
-Partitions with fewer selected tokens are padded toward `Kmax`. Consequently, 50% logical token retention does not necessarily produce 50% physical attention work.
+Raspberry Pi 5, four CPU threads, FP32, batch size 1, Python 3.13 and PyTorch 2.6.0+debian. Each of five rounds ran all six variants in randomized order (seed 42). Each trial reset the recurrent state, then carried it across 20 warm-up and 100 timed frames. The timer covered the detector forward pass on prepared inputs. Data preparation and detection evaluation were excluded.
 
-The M3 instrumentation records:
+| Variant | Sparse MLP | Median (ms) | MAD (ms) | Trial range (ms) | Δ vs global100 |
+|---|:---:|---:|---:|---:|---:|
+| dense | Off | 719.0 | 0.5 | 718.4–719.9 | +8.7% |
+| global100 | Off | 661.8 | 0.2 | 661.6–822.6 | Reference |
+| global50 | Off | 610.0 | 1.1 | 608.9–779.0 | −7.8% |
+| per_partition50 | Off | 579.8 | 0.3 | 579.5–752.4 | −12.4% |
+| global50_mlp | On | 474.1 | 0.5 | 473.5–476.9 | −28.4% |
+| per_partition50_mlp | On | 440.3 | 0.2 | 440.1–450.2 | −33.5% |
 
-- `Kmin`
-- `Kmean`
-- `Kmax`
-- padding utilization
-- sparse preparation time
-- attention compute time
-- write-back time
+The median, unscaled median absolute deviation (MAD) and range summarize the five **trial medians**. Compute MAD as the median absolute distance from their median. The script's SD field reports standard deviation. Use the per-round medians for MAD and range. All trials were retained, including slow trials in rounds 1 and 2. Trial-end readings showed 2.4 GHz under the performance governor and 52.9–59.0 °C. Firmware reported no throttling flags. The cause of the slow trials remains unknown.
 
-Padding utilization is measured as:
+### Component profiling
 
-```text
-padding utilization = Kmean / Kmax
-```
+Mean milliseconds per frame from a separate instrumented pass over 100 measured frames. These means can differ from the uninstrumented medians above.
 
-This analysis helps explain the gap between logical sparsity and realized CPU latency reduction.
+| Variant | Attention | MLP core | Downsample + LSTM | FPN + head | Other | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| dense | 226.4 | 283.2 | 64.5 | 139.9 | 6.2 | 720.3 |
+| global100 | 164.2 | 283.1 | 64.1 | 139.3 | 12.1 | 662.9 |
+| global50 | 111.3 | 283.4 | 64.1 | 139.3 | 12.1 | 610.0 |
+| per_partition50 | 80.3 | 283.3 | 64.1 | 139.7 | 14.0 | 581.4 |
+| global50_mlp | 114.8 | 142.6 | 63.9 | 139.6 | 14.1 | 475.0 |
+| per_partition50_mlp | 80.4 | 142.6 | 64.0 | 139.7 | 15.9 | 442.6 |
 
----
+Attention includes partitioning and reconstruction. MLP core excludes normalization, gathering and scattering. Other is the remaining forward-pass time. Totals use unrounded values.
 
-### Sparse MLP execution
+## Accuracy validation
 
-After sparse attention, the token-wise MLP remains a substantial dense computation.
+Full Prophesee Gen1 validation on an NVIDIA RTX 4060 Ti, FP32 with TF32 disabled. Each configuration processed 429 sequences in 2,349 batches using eight streams and 21-frame chunks. Confidence threshold was 0.1 and NMS threshold was 0.45. AP is reported in points over IoU thresholds 0.50 to 0.95 in increments of 0.05.
 
-Sparse-RVT-T therefore extends the same activity mask to the MLP blocks.
+| Variant | AP | AP50 | AP75 | AP small | AP medium | AP large |
+|---|---:|---:|---:|---:|---:|---:|
+| dense | 45.57 | 70.34 | 48.86 | 38.24 | 52.05 | 54.29 |
+| global100 | 45.57 | 70.34 | 48.86 | 38.24 | 52.05 | 54.29 |
+| global50 | 43.69 | 66.69 | 47.24 | 35.90 | 50.95 | 47.19 |
+| per_partition50 | 43.37 | 66.13 | 46.71 | 35.67 | 50.36 | 50.44 |
+| global50_mlp | 39.54 | 61.26 | 42.26 | 33.80 | 46.13 | 19.40 |
+| per_partition50_mlp | 38.93 | 59.71 | 41.75 | 33.22 | 45.57 | 20.75 |
 
-For active tokens:
-
-```text
-Norm → gather → MLP → scatter → residual
-```
-
-Inactive token positions receive no MLP residual update.
-
-This removes an important remaining dense component and exposes the effect of Amdahl-style bottlenecks in sparse transformer execution.
-
----
-
-## Experimental Scripts
-
-The public experiment directory contains four core scripts.
-
-### Matched attention-sparsity benchmark
-
-```text
-experiments/benchmark_rvt_multistage_5trials.py
-```
-
-Measures S1-S4 attention latency using the common sparse SDPA execution path.
-
-`retention=1.0` provides the matched full-token control.
-
-Lower retention values measure activity-guided attention sparsity while keeping the execution path consistent.
-
----
-
-### Partition and padding analysis
-
-```text
-experiments/benchmark_rvt_m3_kstats.py
-```
-
-Measures partition-level `Kmin`, `Kmean`, `Kmax`, padding utilization, and sparse-attention component timing at 50% retention across S1-S4.
-
----
-
-### Sparse-attention + sparse-MLP benchmark
-
-```text
-experiments/benchmark_rvt_m4_sparse_mlp_5trials.py
-```
-
-Measures end-to-end latency after extending activity-guided sparsity from attention to the token-wise MLP blocks.
-
----
-
-### Full accuracy validation
-
-```text
-experiments/validation_m4_cpu.py
-```
-
-Runs full Gen1 validation for the sparse-attention + sparse-MLP model using the RVT streaming evaluation pipeline.
-
----
-
-## Embedded Benchmark Platform
-
-The primary deployment platform is a **Raspberry Pi 5**.
-
-The tested benchmark environment uses:
-
-- CPU inference
-- batch size: 1
-- 4 CPU inference threads
-- FP32
-- Python 3.13
-- PyTorch 2.6.0+debian
-- warm-up before measurement
-- 100 measured frames per trial
-- 5 independent trials for the main latency experiments
-
-Reported latency statistics include:
-
-- median latency
-- mean latency
-- standard deviation
-- P95 latency
-- throughput
-
----
-
-## Current Reference Measurements
-
-Historical measurements obtained during development are:
-
-| Configuration | Median latency |
-|---|---:|
-| Original RVT-T dense implementation | ~719.9 ms |
-| 50% sparse attention, S1-S4 | ~611.3 ms |
-| 50% sparse attention + sparse MLP, S1-S4 | ~481.8 ms |
-
-The final sparse-attention + sparse-MLP configuration is approximately **1.49× faster** than the original ~719.9 ms RVT-T timing:
-
-```text
-719.9 / 481.8 ≈ 1.49×
-```
-
-This corresponds to approximately a **33.1% reduction in latency**, not a 49% latency reduction.
-
-The original dense and historical sparse-attention measurements should not be interpreted as a strict sparsity-only comparison because their attention execution paths differ.
-
-The matched 100% retention experiment is provided to isolate the latency effect of token sparsity under a common SDPA-based execution path.
-
----
-
-## Accuracy Validation
-
-Full validation is performed on the **Prophesee Gen1** validation split using the pretrained RVT-T checkpoint.
-
-The sparse-attention + sparse-MLP validation configuration uses:
-
-- token retention: 0.5
-- selection strategy: activity
-- sparse stages: S1-S4
-- sequence length: 21
-- streaming evaluation
-- evaluation batch size: 8
-- CPU / FP32 evaluation
-
-The final validation result will be reported after completion of the full validation run.
-
----
-
-## Dataset and Checkpoints
-
-The Prophesee Gen1 dataset and pretrained RVT checkpoints are **not redistributed** in this repository.
-
-Users must obtain the dataset and checkpoint separately and provide their local paths to the experiment scripts.
-
-Example:
-
-```bash
-PYTHONPATH="$PWD" python experiments/benchmark_rvt_multistage_5trials.py \
-    --checkpoint /path/to/rvt-t.ckpt \
-    --benchmark-data /path/to/gen1_pi_benchmark_128.npy \
-    --retention 1.0
-```
-
-For the matched 50% attention-sparsity experiment:
-
-```bash
-PYTHONPATH="$PWD" python experiments/benchmark_rvt_multistage_5trials.py \
-    --checkpoint /path/to/rvt-t.ckpt \
-    --benchmark-data /path/to/gen1_pi_benchmark_128.npy \
-    --retention 0.5
-```
-
----
+Differences are calculated before rounding. Dense and full-token metrics agree to two decimal places. With per-partition selection, sparse MLP reduced large-object AP by 29.68 points. The cause remains open. Tied activity scores can yield different masks across devices. The accuracy results describe GPU execution and the latency results describe Pi execution. Even the fastest configuration exceeds the 50 ms input interval.
 
 ## Installation
 
-Create a Python environment appropriate for your platform and install a compatible PyTorch build first.
+From the repository root, activate a Python environment with a compatible PyTorch build. Install the remaining dependencies.
 
-Then install the remaining dependencies:
+~~~bash
+python -m pip install -r requirements.txt
+~~~
 
-```bash
-pip install -r requirements.txt
-```
+## Dataset and checkpoints
 
-The Raspberry Pi experiments were performed using a Debian-packaged PyTorch 2.6.0 build. PyTorch is therefore not pinned to a distribution-specific build in `requirements.txt`.
+Obtain the pretrained Gen1 RVT-T checkpoint and the preprocessed Gen1 data separately. Use only a trusted checkpoint because the scripts load legacy checkpoint objects. For validation, GEN1 must point to the dataset root containing val/. For the Pi experiments, supply a NumPy array of at least 120 ordered frames with shape [frames, 20, height, width] compatible with the 256 × 320 padding target. The reported benchmark used the first 120 frames of gen1_pi_benchmark_128.npy. Changing the frame sample can change occupancy and timing.
 
----
-
-## Repository Structure
-
-```text
-Sparse-RVT-T/
-├── callbacks/
-├── config/
-├── data/
-├── experiments/
-│   ├── benchmark_rvt_m3_kstats.py
-│   ├── benchmark_rvt_m4_sparse_mlp_5trials.py
-│   ├── benchmark_rvt_multistage_5trials.py
-│   └── validation_m4_cpu.py
-├── figures/
-├── loggers/
-├── models/
-├── modules/
-├── results/
-├── scripts/
-├── utils/
-├── .gitignore
-├── LICENSE
-├── README.md
-└── requirements.txt
-```
-
----
+~~~bash
+export GEN1="/absolute/path/to/gen1"
+export CKPT="/absolute/path/to/rvt-t.ckpt"
+export FRAMES="/absolute/path/to/gen1_pi_benchmark_128.npy"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+~~~
 
 ## Reproducibility
 
-The main latency experiments are designed to separate three effects:
+Run the following commands separately from the repository root. Keep unrelated workloads idle during latency measurements.
 
-1. **execution-path/kernel effects**
-2. **attention token sparsity and partition-padding effects**
-3. **remaining dense MLP computation**
+### 1. Verify packed attention on CPU
 
-This separation is important because operation-count reduction alone does not guarantee proportional end-to-end speedup on embedded hardware.
+~~~bash
+python pi_checks.py verify --checkpoint "$CKPT" --benchmark-data "$FRAMES"
+~~~
 
-Final publication figures are generated from exported experimental results using reproducible plotting scripts.
+The test checks empty and mixed partitions, finite SDPA outputs and all four half-retention variants against a dense masked reference over six recurrent frames. Both paths must select identical masks. The reported run passed all 24 frame comparisons with absolute and relative tolerances of 1e-4. Maximum absolute differences were 9.54e-6 for attention and 9.16e-5 for detector outputs and recurrent states.
 
----
+### 2. Measure interleaved latency and component times
+
+~~~bash
+python pi_checks.py latency --checkpoint "$CKPT" --benchmark-data "$FRAMES"
+python pi_checks.py profile --checkpoint "$CKPT" --benchmark-data "$FRAMES"
+~~~
+
+### 3. Measure partition counts and attention compute time
+
+~~~bash
+python experiments/benchmark_rvt_m3_kstats.py --checkpoint "$CKPT" --benchmark-data "$FRAMES" --threads 4 --warmup 20 --frames 100
+python experiments/benchmark_rvt_per_partition_topk.py --checkpoint "$CKPT" --benchmark-data "$FRAMES" --threads 4 --warmup 20 --frames 100
+~~~
+
+These scripts time preparation, QKV + SDPA + output projection, and write-back separately. The per-module compute timer covers a narrower scope than the attention column in the component profile.
+
+### 4. Smoke-test all six variants on CPU
+
+~~~bash
+bash experiments/run_validation_matrix_smoke_pi.sh "$GEN1" "$CKPT"
+~~~
+
+One batch per configuration checks the pipeline. Subset AP depends on stream composition and should be kept separate from full validation.
+
+### 5. Run full validation on GPU
+
+~~~bash
+bash experiments/run_validation_matrix_cognimachina.sh "$GEN1" "$CKPT" all 0
+~~~
+
+The third argument may also be a single variant from the tables. The fourth selects the GPU index. Check the resolved configuration, precision and batch count in the logs. The launcher can skip runs with a completion marker. Preserve previous logs separately before changing inputs or switching from a limited run to full validation.
+
+## Repository structure
+
+| Location | Purpose |
+|---|---|
+| pi_checks.py | Masked-reference checks, interleaved timings and component profiling |
+| experiments/ | Validation launchers, occupancy analysis and individual benchmarks |
+| models/ | Recurrent backbone, partitioned attention and sparse MLP |
+| config/ | Model, experiment and dataset settings |
+| data/ and modules/ | Streaming data and detection evaluation |
+| utils/ | Input padding and supporting utilities |
 
 ## Attribution
 
@@ -337,8 +165,6 @@ Sparse-RVT-T builds upon the original **Recurrent Vision Transformer (RVT)** imp
 
 The upstream RVT license is retained in this repository. Please also cite the original RVT work when using this code.
 
----
-
 ## Citation
 
-Citation information for the Sparse-RVT-T paper will be added after publication.
+Istiaq Ahmed Anik and Amirreza Yousefzadeh, “When Token Sparsity Meets Partition Padding: Partition-Aware Top-K for Sparse RVT-T Event-Based Object Detection on an Edge CPU.” Research manuscript targeting MCSoC 2027. Publication details will be added when available.

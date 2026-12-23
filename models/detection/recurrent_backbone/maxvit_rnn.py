@@ -121,6 +121,10 @@ class RNNDetector(BaseDetector):
         for stage_idx, stage in enumerate(self.stages):
             stage_number = stage_idx + 1
             activity_sparse_mask = None
+            # Raw stage-resolution activity scores retained for the
+            # per-partition Top-K diagnostic. Existing global Top-K behaviour
+            # remains unchanged.
+            activity_scores = None
 
             if (self.activity_sparsity_enable and
                     stage_number in self.activity_sparsity_stages):
@@ -133,6 +137,12 @@ class RNNDetector(BaseDetector):
                     h // factor, factor,
                     w // factor, factor
                 ).sum(dim=(1, 3, 5))
+
+                # Preserve the continuous activity values before global Top-K
+                # converts them into a Boolean mask. These scores will be used
+                # later for independent Top-K selection inside each attention
+                # partition.
+                activity_scores = activity
 
                 num_tokens = activity.shape[1] * activity.shape[2]
                 retention = float(self.activity_sparsity_retention)
@@ -169,7 +179,9 @@ class RNNDetector(BaseDetector):
                 x,
                 prev_states[stage_idx],
                 token_mask if stage_idx == 0 else None,
-                activity_sparse_mask
+                activity_sparse_mask,
+                activity_scores,
+                float(self.activity_sparsity_retention)
             )
             states.append(state)
             output[stage_number] = x
@@ -193,11 +205,30 @@ class MaxVitAttentionPairCl(nn.Module):
                                              attention_cfg=attention_cfg,
                                              skip_first_norm=False)
 
-    def forward(self, x, activity_sparse_mask=None):
+        # Experimental diagnostic switch. False preserves the validated
+        # stage-global Top-K baseline exactly.
+        self.per_partition_topk = False
+
+    def forward(self, x, activity_sparse_mask=None, activity_scores=None,
+                activity_retention=None):
         # The same global activity mask is rearranged according to the
         # Window-SA and Grid-SA partition layouts inside each attention layer.
-        x = self.att_window(x, active_mask=activity_sparse_mask)
-        x = self.att_grid(x, active_mask=activity_sparse_mask)
+        # activity_scores is carried separately for the per-partition Top-K
+        # diagnostic; the existing global sparse path remains unchanged.
+        x = self.att_window(
+            x,
+            active_mask=activity_sparse_mask,
+            activity_scores=activity_scores,
+            activity_retention=activity_retention,
+            per_partition_topk=self.per_partition_topk
+        )
+        x = self.att_grid(
+            x,
+            active_mask=activity_sparse_mask,
+            activity_scores=activity_scores,
+            activity_retention=activity_retention,
+            per_partition_topk=self.per_partition_topk
+        )
         return x
 
 
@@ -243,14 +274,21 @@ class RNNDetectorStage(nn.Module):
     def forward(self, x: th.Tensor,
                 h_and_c_previous: Optional[LstmState] = None,
                 token_mask: Optional[th.Tensor] = None,
-                activity_sparse_mask: Optional[th.Tensor] = None) \
+                activity_sparse_mask: Optional[th.Tensor] = None,
+                activity_scores: Optional[th.Tensor] = None,
+                activity_retention: Optional[float] = None) \
             -> Tuple[FeatureMap, LstmState]:
         x = self.downsample_cf2cl(x)  # N C H W -> N H W C
         if token_mask is not None:
             assert self.mask_token is not None, 'No mask token present in this stage'
             x[token_mask] = self.mask_token
         for blk in self.att_blocks:
-            x = blk(x, activity_sparse_mask=activity_sparse_mask)
+            x = blk(
+                x,
+                activity_sparse_mask=activity_sparse_mask,
+                activity_scores=activity_scores,
+                activity_retention=activity_retention
+            )
         x = nhwC_2_nChw(x)  # N H W C -> N C H W
         h_c_tuple = self.lstm(x, h_and_c_previous)
         x = h_c_tuple[0]

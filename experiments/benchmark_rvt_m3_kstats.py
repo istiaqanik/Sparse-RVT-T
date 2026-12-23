@@ -371,7 +371,7 @@ print(
 print(
     "Columns: module | calls | B | N | "
     "Kmin(avg) | Kmean(avg) | Kmax(avg) | "
-    "padding_util"
+    "padding_util | quad_eff | padded_vs_dense"
 )
 
 
@@ -393,6 +393,7 @@ for name, module in modules:
     kmean = records[:, 2]
     kmax = records[:, 3]
     kmin = records[:, 4]
+    quadratic_work = records[:, 5]
 
     # Fraction of padded Kmax slots that correspond
     # to real active tokens.
@@ -413,6 +414,31 @@ for name, module in modules:
         where=kmax != 0,
     )
 
+    # Ideal variable-length quadratic attention work:
+    #     sum_p K_p^2
+    #
+    # Actual padded batch proxy:
+    #     B * Kmax^2
+    #
+    # Dense reference:
+    #     B * N^2
+    padded_quadratic_work = B * (kmax ** 2)
+    dense_quadratic_work = B * (N ** 2)
+
+    quadratic_efficiency = np.divide(
+        quadratic_work,
+        padded_quadratic_work,
+        out=np.zeros_like(quadratic_work),
+        where=padded_quadratic_work != 0,
+    )
+
+    padded_vs_dense = np.divide(
+        padded_quadratic_work,
+        dense_quadratic_work,
+        out=np.zeros_like(padded_quadratic_work),
+        where=dense_quadratic_work != 0,
+    )
+
     print(
         f"{name} | "
         f"calls={len(records)} | "
@@ -421,7 +447,9 @@ for name, module in modules:
         f"Kmin={kmin.mean():.2f} | "
         f"Kmean={kmean.mean():.2f} | "
         f"Kmax={kmax.mean():.2f} | "
-        f"util={100.0 * util.mean():.2f}%"
+        f"util={100.0 * util.mean():.2f}% | "
+        f"quad_eff={100.0 * quadratic_efficiency.mean():.2f}% | "
+        f"padded_vs_dense={100.0 * padded_vs_dense.mean():.2f}%"
     )
 
 

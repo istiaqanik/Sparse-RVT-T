@@ -180,3 +180,7 @@ renv/staging/
 *.tmp
 *.temp
 *.cache
+
+# Validation runtime outputs
+validation_logs/
+validation_logs_cognimachina/

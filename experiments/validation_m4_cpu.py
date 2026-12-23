@@ -250,6 +250,7 @@ def main(config: DictConfig):
         log_every_n_steps=100,
         precision=32,
         move_metrics_to_cpu=False,
+        limit_val_batches=config.validation.limit_val_batches,
     )
 
 

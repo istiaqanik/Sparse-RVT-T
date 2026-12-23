@@ -299,31 +299,109 @@ class PartitionAttentionCl(nn.Module):
 
         return x
 
-    def forward(self, x, active_mask=None):
-        # Preserve the original dense RVT path when no activity mask is supplied.
-        if active_mask is None:
-            attn_out = self._partition_attn(self.norm1(x))
+    def _make_per_partition_topk_mask(self, activity_scores, retention):
+        """Build an independent activity Top-K mask for each attention partition.
+
+        Window-SA and Grid-SA call this independently, so each partition keeps
+        approximately the requested fraction of its own tokens rather than
+        inheriting an uneven stage-global Top-K distribution.
+        """
+        if activity_scores is None or retention is None:
+            raise ValueError(
+                "Per-partition Top-K requires activity_scores and retention"
+            )
+
+        retention = float(retention)
+        if not (0.0 < retention <= 1.0):
+            raise ValueError(f"Invalid retention: {retention}")
+
+        # Partition the scalar activity map exactly like the feature tensor.
+        scores = activity_scores.unsqueeze(-1)
+
+        if self.partition_window:
+            partitioned_scores = window_partition(
+                scores, self.partition_size
+            ).squeeze(-1)
         else:
-            # Sparse only the attention operation. Residual connection,
-            # LayerScale, DropPath and MLP remain identical to dense RVT.
+            partitioned_scores = grid_partition(
+                scores, self.partition_size
+            ).squeeze(-1)
+
+        shape = partitioned_scores.shape
+        flat_scores = partitioned_scores.reshape(shape[0], -1)
+        n_tokens = flat_scores.shape[1]
+
+        k = max(1, min(n_tokens, round(n_tokens * retention)))
+
+        selected_idx = torch.topk(
+            flat_scores, k=k, dim=1
+        ).indices
+
+        local_mask = torch.zeros(
+            flat_scores.shape,
+            dtype=torch.bool,
+            device=flat_scores.device
+        )
+        local_mask.scatter_(1, selected_idx, True)
+        local_mask = local_mask.reshape(shape)
+
+        # Convert the partition-local mask back to the stage HxW layout so
+        # _partition_attn_sparse() can use its existing partition machinery.
+        img_size = activity_scores.shape[1:3]
+
+        if self.partition_window:
+            local_mask = window_reverse(
+                local_mask.unsqueeze(-1),
+                self.partition_size,
+                (img_size[0], img_size[1])
+            ).squeeze(-1)
+        else:
+            local_mask = grid_reverse(
+                local_mask.unsqueeze(-1),
+                self.partition_size,
+                (img_size[0], img_size[1])
+            ).squeeze(-1)
+
+        return local_mask
+
+    def forward(self, x, active_mask=None, activity_scores=None,
+                activity_retention=None, per_partition_topk=False):
+        # Preserve the original dense RVT path when no sparsity information
+        # is supplied.
+        if active_mask is None and not per_partition_topk:
+            attn_out = self._partition_attn(self.norm1(x))
+            attention_mask = None
+        else:
+            # Global baseline: use the existing stage-global Boolean mask.
+            # Experimental path: independently select activity Top-K inside
+            # every Window-SA or Grid-SA partition.
+            if per_partition_topk:
+                attention_mask = self._make_per_partition_topk_mask(
+                    activity_scores,
+                    activity_retention
+                )
+            else:
+                attention_mask = active_mask
+
             attn_out = self._partition_attn_sparse(
-                self.norm1(x), active_mask
+                self.norm1(x), attention_mask
             )
 
         x = x + self.drop_path1(self.ls1(attn_out))
 
-        if active_mask is not None and self.sparse_mlp:
-            # M4: token-wise MLP needs no attention-style partition padding.
-            # Gather exactly the active spatial tokens, apply the unchanged
-            # pretrained MLP, then scatter its output back to dense HxW form.
+        if attention_mask is not None and self.sparse_mlp:
+            # Execute the token-wise MLP on the same tokens selected for this
+            # attention block. In global mode, attention_mask is the existing
+            # stage-global mask. In per-partition mode, it is this block's
+            # independently selected Window or Grid mask.
             x_norm = self.norm2(x)
-            active_mask_bool = active_mask.bool()
+            mlp_mask = attention_mask.bool()
 
-            active_tokens = x_norm[active_mask_bool]
+            active_tokens = x_norm[mlp_mask]
             active_mlp = self.mlp(active_tokens)
 
             mlp_out = torch.zeros_like(x)
-            mlp_out[active_mask_bool] = active_mlp
+            mlp_out[mlp_mask] = active_mlp
 
             x = x + self.drop_path2(self.ls2(mlp_out))
         else:
@@ -440,7 +518,22 @@ class SelfAttentionCl(nn.Module):
         k_per_partition = mask.sum(dim=1)
         kmax = int(k_per_partition.max().item())
         if self.m3_profile:
-            self.m3_records.append((B, N, float(k_per_partition.float().mean().item()), kmax, int(k_per_partition.min().item())))
+            # Exact quadratic token work for variable-length partitions:
+            #     sum_p K_p^2
+            # This can be compared with the padded batched work:
+            #     B * Kmax^2
+            quadratic_work = int(
+                (k_per_partition.to(torch.int64) ** 2).sum().item()
+            )
+
+            self.m3_records.append((
+                B,
+                N,
+                float(k_per_partition.float().mean().item()),
+                kmax,
+                int(k_per_partition.min().item()),
+                quadratic_work,
+            ))
 
         # No active tokens anywhere.
         if kmax == 0:
