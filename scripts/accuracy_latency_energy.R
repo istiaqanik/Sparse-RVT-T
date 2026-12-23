@@ -1,0 +1,129 @@
+library(ggplot2)
+
+# Load measured energy, latency and accuracy
+e <- read.csv("results/energy_20261223/energy_summary.csv")
+a <- read.csv("results/gen1_validation.csv")
+
+d <- merge(e, a, by = "variant")
+
+stopifnot(
+  nrow(d) == 6,
+  all(d$trials == 5),
+  all(d$batches == 2349)
+)
+
+d$AP <- 100 * d$val.AP
+
+variants <- c(
+  "dense",
+  "global100",
+  "global50",
+  "per_partition50",
+  "global50_mlp",
+  "per_partition50_mlp"
+)
+
+labels <- c(
+  "Dense",
+  "Full-token",
+  "Global 50%",
+  "Partition 50%",
+  "Global 50%+MLP",
+  "Partition 50%+MLP"
+)
+
+d$variant <- factor(d$variant, levels = variants)
+d <- d[order(d$variant), ]
+d$label <- labels
+
+palette <- c(
+  "dense" = "#999999",
+  "global100" = "#555555",
+  "global50" = "#E69F00",
+  "per_partition50" = "#0072B2",
+  "global50_mlp" = "#E69F00",
+  "per_partition50_mlp" = "#0072B2"
+)
+
+d$label_x <- d$median_ms_mean
+d$label_y <- d$AP + c(
+  0.95, 0.95, 0.95, -0.95, 0.95, -0.95
+)
+
+p <- ggplot(
+  d,
+  aes(x = median_ms_mean, y = AP)
+) +
+  geom_point(
+    aes(size = energy_frame_J_mean, fill = variant),
+    shape = 21,
+    colour = "black",
+    stroke = 0.5
+  ) +
+  geom_text(
+    aes(x = label_x, y = label_y, label = label),
+    size = 3
+  ) +
+  scale_fill_manual(
+    values = palette,
+    guide = "none"
+  ) +
+  scale_size_area(
+    name = "Energy (J/frame)",
+    max_size = 8,
+    limits = c(0, 3),
+    breaks = c(1.8, 2.3, 2.8)
+  ) +
+  scale_x_continuous(
+    breaks = seq(450, 750, 50),
+    limits = c(390, 780)
+  ) +
+  scale_y_continuous(
+    breaks = seq(38, 46, 2),
+    limits = c(37, 47)
+  ) +
+  labs(
+    x = "Inference latency (ms)",
+    y = "Gen1 AP (%)",
+    caption = paste(
+      "Latency and monitored PMIC rail energy: Raspberry Pi 5.",
+      "\nAP: full Gen1 GPU validation.",
+      "Latency: mean of five trial medians."
+    )
+  ) +
+  theme_bw(base_size = 10) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(
+      colour = "grey90",
+      linewidth = 0.25
+    ),
+    legend.position = "bottom",
+    axis.text = element_text(colour = "black"),
+    plot.caption = element_text(
+      size = 7,
+      hjust = 0
+    )
+  )
+
+dir.create("figures", showWarnings = FALSE)
+
+ggsave(
+  "figures/accuracy_latency_energy.pdf",
+  plot = p,
+  width = 7.16,
+  height = 3.8,
+  units = "in"
+)
+
+ggsave(
+  "figures/accuracy_latency_energy.png",
+  plot = p,
+  width = 7.16,
+  height = 3.8,
+  units = "in",
+  dpi = 600
+)
+
+cat("Trade-off figures generated successfully.\n")
+
