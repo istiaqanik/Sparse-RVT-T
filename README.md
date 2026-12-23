@@ -302,6 +302,8 @@ Run from the repository root:
 ```bash
 Rscript scripts/quadratic_work.R
 Rscript scripts/component_breakdown.R
+Rscript scripts/energy_profile.R
+Rscript scripts/accuracy_latency_energy.R
 ```
 
 The scripts read the corresponding CSV files and export vector
