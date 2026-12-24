@@ -25,11 +25,11 @@ variants <- c(
 
 labels <- c(
   "Dense",
-  "Full-token",
+  "Global 100%",
   "Global 50%",
   "Partition 50%",
-  "Global 50%+MLP",
-  "Partition 50%+MLP"
+  "Global 50%+sMLP",
+  "Partition 50%+sMLP"
 )
 
 d$variant <- factor(d$variant, levels = variants)
