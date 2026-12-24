@@ -88,10 +88,10 @@ p <- ggplot(
   ) +
   labs(
     x = "Inference latency (ms)",
-    y = "Gen1 AP (%)",
+    y = "Gen1 mAP (points)",
     caption = paste(
       "Bubble area and labels: monitored PMIC rail energy (J/frame), Raspberry Pi 5.",
-      "\nAP: full Gen1 GPU validation.",
+      "\nmAP: full Gen1 GPU validation.",
       "Latency: mean of five trial medians."
     )
   ) +
