@@ -10,7 +10,9 @@ Research code for a manuscript targeting MCSoC 2027. We use a pretrained RVT-T d
 
 Keeping half the tokens can still require a full-size attention matrix. In first-stage window attention, global selection retained 40 of 80 tokens per window on average, yet at least one window retained all 80 in every profiled frame. The batched implementation padded every window to that width.
 
-Selecting 40 tokens independently in each partition reduced first-stage window attention compute time by **59.8%**. Across the whole detector this saved **30.2 ms** per frame on the Raspberry Pi 5. On the full Gen1 validation split, GPU AP decreased by **0.33 points** relative to global selection. Applying the same masks to the MLP saved another **139.5 ms** and cost **4.44 AP points**.
+At 50% retention, per-partition Top-K reduced median attention compute time by **59.8% in first-stage windows** and **22.2% in first-stage grids** versus global selection. With dense MLPs, Raspberry Pi 5 latency fell by **4.9%** (612.0 to 581.8 ms). On the full Gen1 validation split, GPU mAP fell by **0.33 points**, calculated before rounding.
+
+With sparse MLPs and per-partition selection, latency fell by **33.4%** and monitored-rail energy per frame by **31.0%** versus the matched full-token control. Gen1 GPU mAP fell from **45.57 to 38.93**. The rail measurements exclude direct 5 V loads and do not capture total system energy.
 
 ## Method
 
@@ -40,7 +42,24 @@ We compute ratios per frame before averaging. These quantities describe tensor s
 
 In S1 window attention, global selection used 50% of packed token slots. Selected pairs accounted for 45.4% of dense pairs and padding brought the packed count to 100%. Per-partition selection used all packed slots and reduced the pair count to 25% of dense. Both reduced padding and changed token allocation contribute to the difference.
 
-## Embedded benchmark platform and latency
+## Raspberry Pi 5 benchmarks
+
+### Monitored inference and separate GPU validation (Table II)
+
+| Variant | Pi latency (ms) | Pi rail energy (J/frame) | Gen1 GPU mAP (points) |
+|---|---:|---:|---:|
+| dense | 720.6 | 2.756 | 45.57 |
+| global100 | 664.1 | 2.660 | 45.57 |
+| global50 | 612.0 | 2.448 | 43.69 |
+| per_partition50 | 581.8 | 2.339 | 43.37 |
+| global50_mlp | 476.2 | 2.020 | 39.54 |
+| per_partition50_mlp | 442.6 | 1.835 | 38.93 |
+
+Table II and Figure 3 use the mean of five trial medians for latency and the mean of five trial means for energy from the same PMIC run. The separate timing-only run below gives 33.5% using a different aggregation.
+
+Each trial starts with a fresh recurrent state. Detector timing, energy and component profiling carry state across 20 warm-up and 100 measured frames. Both partition diagnostics reset state after warm-up before measuring 100 frames.
+
+### Supplementary latency-only run
 
 Raspberry Pi 5, four CPU threads, FP32, batch size 1, Python 3.13 and PyTorch 2.6.0+debian. Each of five rounds ran all six variants in randomized order (seed 42). Each trial reset the recurrent state, then carried it across 20 warm-up and 100 timed frames. The timer covered the detector forward pass on prepared inputs. Data preparation and detection evaluation were excluded.
 
@@ -153,7 +172,7 @@ were measured on the Raspberry Pi CPU.
 
 ## Accuracy validation
 
-Full Prophesee Gen1 validation on an NVIDIA RTX 4060 Ti, FP32 with TF32 disabled. Each configuration processed 429 sequences in 2,349 batches using eight streams and 21-frame chunks. Confidence threshold was 0.1 and NMS threshold was 0.45. AP is reported in points over IoU thresholds 0.50 to 0.95 in increments of 0.05.
+Full Prophesee Gen1 validation on an NVIDIA RTX 4060 Ti, FP32 with TF32 disabled. Each configuration processed 429 sequences in 2,349 batches using eight streams and 21-frame chunks. Confidence threshold was 0.1 and NMS threshold was 0.45. COCO-style mAP is reported in points over IoU thresholds 0.50 to 0.95 in increments of 0.05.
 
 | Variant | AP | AP50 | AP75 | AP small | AP medium | AP large |
 |---|---:|---:|---:|---:|---:|---:|
@@ -264,25 +283,21 @@ The archived measurements are available in
 
 ## Reproducing the manuscript figures and tables
 
-The numerical results and plotting scripts are provided so that
-the manuscript figures can be regenerated without running model
-inference or downloading the Gen1 dataset.
+The CSV files support plotting without model inference or a Gen1 download.
 
 ### Experimental results
 
 | File | Description | Manuscript |
 |---|---|---|
 | `results/partition_statistics.csv` | Partition occupancy, quadratic utilization and attention timing | Table I, Figure 2(a) |
-| `results/latency_interleaved.csv` | All 30 interleaved trial medians and hardware readings | Table II |
-| `results/gen1_validation.csv` | Full Gen1 GPU validation for six configurations | Table III |
+| `results/latency_interleaved.csv` | All 30 interleaved trial medians and hardware readings | Supplementary timing-only run |
+| `results/gen1_validation.csv` | Full Gen1 GPU validation for six configurations | Table II, Figure 3 |
 | `results/component_profile.csv` | Mean inference latency by computational component | Figure 2(b) |
-| `results/energy_20261223/energy_summary.csv` | Aggregated energy, power and latency statistics | Energy analysis |
-| `results/energy_20261223/energy_interleaved.csv` | All 30 interleaved energy trials | Energy analysis |
+| `results/energy_20261223/energy_summary.csv` | Aggregated energy, power and latency statistics | Table II, Figure 3 |
+| `results/energy_20261223/energy_interleaved.csv` | All 30 interleaved energy trials | Table II trial data |
 | `results/energy_20261223/` | Raw power samples, frame latencies, idle baselines and metadata | Reproducibility |
 
-Partition statistics were transcribed from the 100-frame profiling
-outputs at their reported precision. The other three files were
-obtained from the original experiment logs or validation CSV.
+Partition statistics were transcribed from 100-frame profiling outputs at their reported precision. The energy archive includes frame timings, rail samples and summary values.
 
 ### Plotting dependencies
 
@@ -309,9 +324,7 @@ Rscript scripts/accuracy_latency_energy.R
 The scripts read the corresponding CSV files and export vector
 PDF and high-resolution PNG figures into `figures/`.
 
-Figure 2(b) reports instrumented mean component times. Table II
-reports the median of five uninstrumented trial medians.
-These measurements use different aggregation protocols.
+Figure 2(b) uses a separate instrumented component profiling pass. The manuscript uses TikZ for Figure 1 and larger print labels for Figure 2. Figure 3 reports Gen1 mAP in points on the vertical axis. The energy profile is supplementary.
 
 ## Repository structure
 
