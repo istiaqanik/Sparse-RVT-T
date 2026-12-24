@@ -27,9 +27,9 @@ labels <- c(
   "Dense",
   "Global 100%",
   "Global 50%",
-  "Partition 50%",
+  "Per-partition 50%",
   "Global 50%+sMLP",
-  "Partition 50%+sMLP"
+  "Per-partition 50%+sMLP"
 )
 
 d$variant <- factor(d$variant, levels = variants)
